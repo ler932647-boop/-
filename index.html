@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>粒子手势控制</title>
+    
+    <style>
+        body { 
+            margin: 0; 
+            overflow: hidden; 
+            background-color: #111; 
+            font-family: sans-serif;
+        }
+        #container { 
+            width: 100%; 
+            height: 100vh; 
+        }
+        /* 确保 Three.js 渲染的画布不拦截点击 */
+        canvas {
+            pointer-events: none; 
+        }
+
+        /* UI 控件通用样式 */
+        #color-picker, #model-select, #fullscreen-btn {
+            position: absolute;
+            top: 20px;
+            padding: 8px 15px;
+            border: none;
+            border-radius: 5px;
+            background-color: #00ffff;
+            color: #111;
+            cursor: pointer;
+            z-index: 1000; 
+            pointer-events: auto !important; 
+            font-size: 16px;
+            transition: background-color 0.3s;
+        }
+
+        /* 顶部 UI 控件定位 */
+        #color-picker {
+            left: 20px;
+        }
+
+        #model-select {
+            left: 150px; 
+        }
+
+        #fullscreen-btn {
+            left: 300px; 
+        }
+    </style>
+</head>
+<body>
+    
+    <div id="container"></div>
+
+    <input type="color" id="color-picker" value="#00ffff">
+
+    <select id="model-select">
+        <option value="sphere">球体</option>
+        <option value="box">盒子</option>
+    </select>
+
+    <button id="fullscreen-btn">🚀 全屏</button>
+
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4/hands.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils@0.3/camera_utils.js"></script>
+
+    <video id="webcam" style="display: none;"></video>
+    <canvas id="output_canvas" style="display: none;"></canvas>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+
+    
+    <script>
+        // =======================================================
+        // 1. 全局变量
+        // =======================================================
+        let scene, camera, renderer, particles;
+        const particleCount = 10000;
+        const targetPositions = new Float32Array(particleCount * 3);
+
+        // MediaPipe 变量
+        let hands;
+        let videoElement;
+
+
+        // =======================================================
+        // 2. 初始化函数 (启动 MediaPipe)
+        // =======================================================
+        function init() {
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x111111); 
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.z = 5; 
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            document.getElementById('container').appendChild(renderer.domElement);
+
+            createParticles();
+            setupControls(); 
+            
+            initMediaPipe(); // 启动 MediaPipe
+            
+            window.addEventListener('resize', onWindowResize, false);
+        }
+
+
+        // =======================================================
+        // 3. MediaPipe 初始化和核心逻辑
+        // =======================================================
+
+        function initMediaPipe() {
+            if (typeof Camera === 'undefined' || typeof Hands === 'undefined') {
+                console.error("MediaPipe 库未加载。请检查 HTML 中的 <script> 标签。");
+                return;
+            }
+            
+            videoElement = document.getElementById('webcam');
+
+            hands = new Hands({
+                locateFile: (file) => {
+                    return `https://cdn.jsdelivr.net/npm/@mediapip/hands@0.4/${file}`;
+                }
+            });
+
+            hands.setOptions({
+                maxNumHands: 2,
+                modelComplexity: 1,
+                minDetectionConfidence: 0.5,
+                minTrackingConfidence: 0.5
+            });
+
+            hands.onResults(onResults); // 设置结果回调
+
+            const camera = new Camera(videoElement, {
+                onFrame: async () => {
+                    await hands.send({image: videoElement});
+                },
+                width: 640,
+                height: 480
+            });
+            camera.start();
+        }
+
+        function onResults(results) {
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length === 2) {
+                
+                const wrist1 = results.multiHandLandmarks[0][0]; 
+                const wrist2 = results.multiHandLandmarks[1][0]; 
+
+                const distance = Math.sqrt(
+                    Math.pow(wrist1.x - wrist2.x, 2) + 
+                    Math.pow(wrist1.y - wrist2.y, 2)
+                );
+
+                const minScale = 0.5;
+                const maxScale = 3.0;
+                const inputMin = 0.1; 
+                const inputMax = 0.6; 
+                
+                const clampedDistance = Math.min(Math.max(distance, inputMin), inputMax);
+                const normalizedInput = (clampedDistance - inputMin) / (inputMax - inputMin);
+                const newScale = minScale + (maxScale - minScale) * normalizedInput;
+
+                if (particles) {
+                    particles.scale.set(newScale, newScale, newScale);
+                }
+            } else {
+                if (particles) {
+                     const currentScale = particles.scale.x;
+                     const targetScale = 1.0;
+                     const lerpFactor = 0.05;
+                     const newScale = currentScale + (targetScale - currentScale) * lerpFactor;
+                     particles.scale.set(newScale, newScale, newScale);
+                }
+            }
+        }
+
+
+        // =======================================================
+        // 4. 形状定义函数 (保持不变)
+        // =======================================================
+
+        function createParticles() {
+            const positions = new Float32Array(particleCount * 3); 
+            for (let i = 0; i < particleCount; i++) {
+                positions[i * 3] = (Math.random() - 0.5) * 4;
+                positions[i * 3 + 1] = (Math.random() - 0.5) * 4;
+                positions[i * 3 + 2] = (Math.random() - 0.5) * 4;
+            }
+            const geometry = new THREE.BufferGeometry();
+            geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+            const material = new THREE.PointsMaterial({
+                color: 0x00ffff, 
+                size: 0.05,
+                transparent: true,
+                blending: THREE.AdditiveBlending 
+            });
+            particles = new THREE.Points(geometry, material);
+            scene.add(particles);
+        }
+
+        function defineShapeSphere() {
+            const radius = 2; 
+            for (let i = 0; i < particleCount; i++) {
+                const phi = Math.random() * Math.PI * 2; 
+                const theta = Math.random() * Math.PI; 
+                targetPositions[i * 3] = radius * Math.sin(theta) * Math.cos(phi);
+                targetPositions[i * 3 + 1] = radius * Math.sin(theta) * Math.sin(phi);
+                targetPositions[i * 3 + 2] = radius * Math.cos(theta);
+            }
+        }
+
+        function defineShapeBox() {
+            const size = 4; 
+            for (let i = 0; i < particleCount; i++) {
+                targetPositions[i * 3] = (Math.random() - 0.5) * size;
+                targetPositions[i * 3 + 1] = (Math.random() - 0.5) * size;
+                targetPositions[i * 3 + 2] = (Math.random() - 0.5) * size;
+            }
+        }
+
+        function defineShapeHeart() {
+            const scale = 15;
+            const randomZ = 0.5; 
+
+            for (let i = 0; i < particleCount; i++) {
+                const t = Math.random() * Math.PI * 2; 
+                
+                let x = scale * (16 * Math.sin(t) ** 3);
+                let y = scale * (13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t));
+                let z = (Math.random() - 0.5) * randomZ * scale; 
+
+                targetPositions[i * 3] = x / 100;
+                targetPositions[i * 3 + 1] = y / 100;
+                targetPositions[i * 3 + 2] = z / 100;
+            }
+        }
+
+
+        // =======================================================
+        // 5. 控制逻辑
+        // =======================================================
+
+        function setupControls() {
+            defineShapeSphere(); 
+
+            const colorPicker = document.getElementById('color-picker');
+            colorPicker.addEventListener('input', (ev) => {
+                particles.material.color.set(ev.target.value);
+            });
+
+            const modelSelect = document.getElementById('model-select');
+            
+            modelSelect.innerHTML = `
+                <option value="sphere">球体</option>
+                <option value="box">盒子</option>
+                <option value="heart">💖 爱心</option>
+            `;
+
+            modelSelect.addEventListener('change', (ev) => {
+                const selectedModel = ev.target.value;
+                if (selectedModel === 'sphere') {
+                    defineShapeSphere();
+                } else if (selectedModel === 'box') {
+                    defineShapeBox();
+                } else if (selectedModel === 'heart') {
+                    defineShapeHeart();
+                }
+            });
+
+            const fullscreenBtn = document.getElementById('fullscreen-btn');
+            fullscreenBtn.addEventListener('click', () => {
+                document.documentElement.requestFullscreen();
+            });
+        }
+
+
+        // =======================================================
+        // 6. 动画循环
+        // =======================================================
+
+        function animate() {
+            requestAnimationFrame(animate); 
+
+            const currentPositions = particles.geometry.attributes.position.array;
+            const lerpFactor = 0.05; 
+
+            for (let i = 0; i < particleCount * 3; i++) {
+                currentPositions[i] += (targetPositions[i] - currentPositions[i]) * lerpFactor;
+            }
+            
+            particles.geometry.attributes.position.needsUpdate = true; 
+            
+            particles.rotation.y += 0.003;
+
+            renderer.render(scene, camera); 
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+
+        // =======================================================
+        // 7. 启动程序！
+        // =======================================================
+        init();
+        
